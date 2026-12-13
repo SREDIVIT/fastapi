@@ -2859,6 +2859,11 @@ class APIRouter(routing.Router):
         self.form_limits = _validate_form_limits(form_limits)
         self.strict_content_type = strict_content_type
         self.validation_context = validation_context
+        if validation_context is not None:
+            for route in self.routes:
+                if isinstance(route, (APIRoute, APIWebSocketRoute)):
+                    if route.validation_context is None:
+                        route.validation_context = validation_context
         self.max_body_size = max_body_size
         self._routes_version = 0
         self._low_priority_routes: list[BaseRoute] = []

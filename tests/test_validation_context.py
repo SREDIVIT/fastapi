@@ -259,6 +259,54 @@ def test_context_is_available_for_websocket_validation():
     assert len(callback_calls) == 1
 
 
+def test_context_applies_to_preconstructed_http_routes():
+    def endpoint(value: ContextualValue):
+        return value
+
+    route = APIRoute("/", endpoint)
+    route_with_context = APIRoute(
+        "/explicit",
+        endpoint,
+        validation_context=lambda _: {"expected": "explicit"},
+    )
+    app = FastAPI(
+        routes=[route, route_with_context],
+        validation_context=lambda _: {"expected": "router"},
+    )
+
+    client = TestClient(app)
+    response = client.get("/", params={"value": "router"})
+    assert response.status_code == 200
+    assert response.json() == "router"
+    response = client.get("/explicit", params={"value": "explicit"})
+    assert response.status_code == 200
+    assert response.json() == "explicit"
+
+
+def test_context_applies_to_preconstructed_websocket_routes():
+    async def endpoint(websocket: WebSocket, value: ContextualValue):
+        await websocket.accept()
+        await websocket.send_text(value)
+        await websocket.close()
+
+    route = APIWebSocketRoute("/{value}", endpoint)
+    route_with_context = APIWebSocketRoute(
+        "/explicit/{value}",
+        endpoint,
+        validation_context=lambda _: {"expected": "explicit"},
+    )
+    app = FastAPI(
+        routes=[route, route_with_context],
+        validation_context=lambda _: {"expected": "router"},
+    )
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/router") as websocket:
+            assert websocket.receive_text() == "router"
+        with client.websocket_connect("/explicit/explicit") as websocket:
+            assert websocket.receive_text() == "explicit"
+
+
 def test_request_validation_context_is_not_used_for_response_validation():
     class ResponseModel(BaseModel):
         value: str
