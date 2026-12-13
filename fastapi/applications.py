@@ -1,6 +1,6 @@
 import os
 import warnings
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from enum import Enum
 from typing import Annotated, Any, Literal, TypeVar
 
@@ -42,7 +42,7 @@ from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.errors import ServerErrorMiddleware
 from starlette.middleware.exceptions import ExceptionMiddleware
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import BaseRoute
 from starlette.types import ASGIApp, ExceptionHandler, Lifespan, Receive, Scope, Send
@@ -864,6 +864,15 @@ class FastAPI(Starlette):
                 """
             ),
         ] = True,
+        validation_context: Annotated[
+            Callable[[HTTPConnection], Mapping[str, Any] | None] | None,
+            Doc(
+                """
+                Optional callback used to build Pydantic validation context for
+                incoming request parameters and bodies.
+                """
+            ),
+        ] = None,
         max_body_size: Annotated[
             int | None,
             Doc(
@@ -1015,6 +1024,7 @@ class FastAPI(Starlette):
             responses=responses,
             generate_unique_id_function=generate_unique_id_function,
             strict_content_type=strict_content_type,
+            validation_context=validation_context,
             max_body_size=max_body_size,
             form_limits=form_limits,
         )

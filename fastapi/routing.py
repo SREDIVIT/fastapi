@@ -115,7 +115,7 @@ from starlette.datastructures import URL, URLPath
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.body_limit import MAX_BODY_SIZE_SCOPE_KEY
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import (
     JSONResponse,
     PlainTextResponse,
@@ -428,6 +428,9 @@ def get_request_handler(
     stream_item_field: ModelField | None = None,
     is_json_stream: bool = False,
     form_limits: _FormLimits | None = None,
+    validation_context: Callable[
+        [HTTPConnection], Mapping[str, Any] | None
+    ] | None = None,
 ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
     assert dependant.call is not None, "dependant.call must be a function"
     is_coroutine = _is_coroutine_callable(dependant.call)
@@ -443,6 +446,9 @@ def get_request_handler(
         actual_strict_content_type = strict_content_type
 
     async def app(request: Request) -> Response:
+        validation_context_data = (
+            validation_context(request) if validation_context is not None else None
+        )
         telemetry_data = get_telemetry_data()
         if telemetry_data is not None:
             telemetry_data.request = request
@@ -539,6 +545,7 @@ def get_request_handler(
                 dependency_overrides_provider=dependency_overrides_provider,
                 async_exit_stack=async_exit_stack,
                 embed_body_fields=embed_body_fields,
+                validation_context=validation_context_data,
             )
             if telemetry_data is not None:
                 telemetry_data.values = solved_result.values
@@ -832,8 +839,14 @@ def get_websocket_app(
     dependant: Dependant,
     dependency_overrides_provider: Any | None = None,
     embed_body_fields: bool = False,
+    validation_context: Callable[
+        [HTTPConnection], Mapping[str, Any] | None
+    ] | None = None,
 ) -> Callable[[WebSocket], Coroutine[Any, Any, Any]]:
     async def app(websocket: WebSocket) -> None:
+        validation_context_data = (
+            validation_context(websocket) if validation_context is not None else None
+        )
         telemetry_data = get_telemetry_data()
         if telemetry_data is not None:
             telemetry_data.websocket = websocket
@@ -857,6 +870,7 @@ def get_websocket_app(
                 dependency_overrides_provider=dependency_overrides_provider,
                 async_exit_stack=async_exit_stack,
                 embed_body_fields=embed_body_fields,
+                validation_context=validation_context_data,
             )
             if telemetry_data is not None:
                 telemetry_data.values = solved_result.values
@@ -884,7 +898,19 @@ class APIWebSocketRoute(routing.WebSocketRoute):
         name: str | None = None,
         dependencies: Sequence[params.Dependency] | None = None,
         dependency_overrides_provider: Any | None = None,
+        validation_context: Callable[
+            [HTTPConnection], Mapping[str, Any] | None
+        ] | None = None,
     ) -> None:
+        self.validation_context = validation_context
+
+        def get_validation_context(
+            connection: HTTPConnection,
+        ) -> Mapping[str, Any] | None:
+            if self.validation_context is not None:
+                return self.validation_context(connection)
+            return None
+
         self.path = path
         self.endpoint = endpoint
         self.name = get_name(endpoint) if name is None else name
@@ -904,6 +930,7 @@ class APIWebSocketRoute(routing.WebSocketRoute):
                 dependant=self.dependant,
                 dependency_overrides_provider=dependency_overrides_provider,
                 embed_body_fields=self._embed_body_fields,
+                validation_context=get_validation_context,
             )
         )
 
@@ -923,6 +950,15 @@ _effective_route_context_var: ContextVar[Any | None] = ContextVar(
     "fastapi_effective_route_context", default=None
 )
 _SCOPE_MISSING = object()
+
+
+def _get_validation_context(
+    *contexts: Callable[[HTTPConnection], Mapping[str, Any] | None] | None,
+) -> Callable[[HTTPConnection], Mapping[str, Any] | None] | None:
+    for context in contexts:
+        if context is not None:
+            return context
+    return None
 
 
 def _frontend_dependency_endpoint() -> None:
@@ -1029,6 +1065,9 @@ class _APIRouteLike(Protocol):
     openapi_extra: dict[str, Any] | None
     generate_unique_id_function: Callable[[Any], str] | DefaultPlaceholder
     strict_content_type: bool | DefaultPlaceholder
+    validation_context: Callable[
+        [HTTPConnection], Mapping[str, Any] | None
+    ] | None
     max_body_size: int | None
     tags: list[str | Enum]
     responses: dict[int | str, dict[str, Any]]
@@ -1083,6 +1122,9 @@ def _populate_api_route_state(
         generate_unique_id
     ),
     strict_content_type: bool | DefaultPlaceholder = Default(True),
+    validation_context: Callable[
+        [HTTPConnection], Mapping[str, Any] | None
+    ] | None = None,
     stream_item_type: Any | None = None,
     max_body_size: int | None = None,
 ) -> None:
@@ -1106,6 +1148,7 @@ def _populate_api_route_state(
     route.openapi_extra = openapi_extra
     route.generate_unique_id_function = generate_unique_id_function
     route.strict_content_type = strict_content_type
+    route.validation_context = validation_context
     validate_max_body_size(max_body_size)
     route.max_body_size = max_body_size
     route.tags = tags or []
@@ -1239,6 +1282,9 @@ class APIRoute(routing.Route):
     openapi_extra: dict[str, Any] | None
     generate_unique_id_function: Callable[[Any], str] | DefaultPlaceholder
     strict_content_type: bool | DefaultPlaceholder
+    validation_context: Callable[
+        [HTTPConnection], Mapping[str, Any] | None
+    ] | None
     max_body_size: int | None
     tags: list[str | Enum]
     responses: dict[int | str, dict[str, Any]]
@@ -1286,6 +1332,9 @@ class APIRoute(routing.Route):
         generate_unique_id_function: Callable[["APIRoute"], str]
         | DefaultPlaceholder = Default(generate_unique_id),
         strict_content_type: bool | DefaultPlaceholder = Default(True),
+        validation_context: Callable[
+            [HTTPConnection], Mapping[str, Any] | None
+        ] | None = None,
         max_body_size: int | None = None,
         form_limits: _FormLimits | None = None,
     ) -> None:
@@ -1319,11 +1368,25 @@ class APIRoute(routing.Route):
             openapi_extra=openapi_extra,
             generate_unique_id_function=generate_unique_id_function,
             strict_content_type=strict_content_type,
+            validation_context=validation_context,
             max_body_size=max_body_size,
         )
-        self.app = wrap_app_with_body_limit(
+        route_app = wrap_app_with_body_limit(
             request_response(self.get_route_handler()), max_body_size
         )
+
+        async def app(scope: Scope, receive: Receive, send: Send) -> None:
+            effective_context = _get_scope_effective_route_context(scope)
+            if (
+                effective_context is not None
+                and effective_context.original_route is self
+            ):
+                assert effective_context.app is not None
+                await effective_context.app(scope, receive, send)
+                return
+            await route_app(scope, receive, send)
+
+        self.app = app
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         route = cast(_APIRouteLike, self)
@@ -1332,6 +1395,14 @@ class APIRoute(routing.Route):
         effective_context = _effective_route_context_var.get()
         if effective_context is not None and effective_context.original_route is self:
             route = cast(_APIRouteLike, effective_context)
+
+        def get_validation_context(
+            connection: HTTPConnection,
+        ) -> Mapping[str, Any] | None:
+            if route.validation_context is not None:
+                return route.validation_context(connection)
+            return None
+
         return get_request_handler(
             dependant=route.dependant,
             body_field=route.body_field,
@@ -1350,6 +1421,7 @@ class APIRoute(routing.Route):
             form_limits=self.form_limits,
             stream_item_field=route.stream_item_field,
             is_json_stream=route.is_json_stream,
+            validation_context=get_validation_context,
         )
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
@@ -1376,7 +1448,7 @@ class APIRoute(routing.Route):
                 await response(scope, receive, send)
                 return
             assert effective_context.app is not None
-            await effective_context.app(scope, receive, send)
+            await self.app(scope, receive, send)
             return
         await super().handle(scope, receive, send)
 
@@ -1400,6 +1472,9 @@ class _RouterIncludeContext:
     strict_content_type: bool | DefaultPlaceholder = field(
         default_factory=lambda: Default(True)
     )
+    validation_context: Callable[
+        [HTTPConnection], Mapping[str, Any] | None
+    ] | None = None
     dependency_overrides_provider: Any | None = None
     max_body_size: int | None = None
     form_limits: _FormLimits = field(default_factory=_FormLimits)
@@ -1446,6 +1521,11 @@ class _RouterIncludeContext:
                 generate_unique_id_function, parent_router.generate_unique_id_function
             ),
             strict_content_type=parent_router.strict_content_type,
+            validation_context=(
+                included_router.validation_context
+                if included_router.validation_context is not None
+                else parent_router.validation_context
+            ),
             max_body_size=get_body_size_limit(
                 included_router.max_body_size,
                 max_body_size,
@@ -1478,6 +1558,11 @@ class _RouterIncludeContext:
             ),
             strict_content_type=get_value_or_default(
                 child_context.strict_content_type, self.strict_content_type
+            ),
+            validation_context=(
+                child_context.validation_context
+                if child_context.validation_context is not None
+                else self.validation_context
             ),
             dependency_overrides_provider=self.dependency_overrides_provider,
             max_body_size=get_body_size_limit(
@@ -1522,6 +1607,9 @@ class _EffectiveRouteContext:
     strict_content_type: bool | DefaultPlaceholder = field(
         default_factory=lambda: Default(True)
     )
+    validation_context: Callable[
+        [HTTPConnection], Mapping[str, Any] | None
+    ] | None = None
     max_body_size: int | None = None
     tags: list[str | Enum] = field(default_factory=list)
     responses: dict[int | str, dict[str, Any]] = field(default_factory=dict)
@@ -1593,6 +1681,11 @@ class _EffectiveRouteContext:
                 route.strict_content_type,
                 include_context.included_router.strict_content_type,
                 include_context.strict_content_type,
+            ),
+            validation_context=_get_validation_context(
+                getattr(route, "validation_context", None),
+                include_context.validation_context,
+                include_context.included_router.validation_context,
             ),
             stream_item_type=route.stream_item_type,
             max_body_size=get_body_size_limit(
@@ -1825,6 +1918,11 @@ class _IncludedRouter(BaseRoute):
                 dependency_overrides_provider=(
                     self.include_context.dependency_overrides_provider
                 ),
+            )
+            starlette_route.validation_context = (
+                self.include_context.validation_context
+                if self.include_context.validation_context is not None
+                else route.validation_context
             )
             return _EffectiveRouteContext(
                 original_route=route,
@@ -2673,6 +2771,15 @@ class APIRouter(routing.Router):
                 """
             ),
         ] = Default(True),
+        validation_context: Annotated[
+            Callable[[HTTPConnection], Mapping[str, Any] | None] | None,
+            Doc(
+                """
+                Optional callback used to build Pydantic validation context for
+                incoming request parameters and bodies.
+                """
+            ),
+        ] = None,
         max_body_size: Annotated[
             int | None,
             Doc(
@@ -2751,6 +2858,7 @@ class APIRouter(routing.Router):
         self.generate_unique_id_function = generate_unique_id_function
         self.form_limits = _validate_form_limits(form_limits)
         self.strict_content_type = strict_content_type
+        self.validation_context = validation_context
         self.max_body_size = max_body_size
         self._routes_version = 0
         self._low_priority_routes: list[BaseRoute] = []
@@ -3259,6 +3367,8 @@ class APIRouter(routing.Router):
             max_body_size=get_body_size_limit(max_body_size, self.max_body_size),
             **route_options,
         )
+        if self.validation_context is not None:
+            route.validation_context = self.validation_context
         self.routes.append(route)
         self._mark_routes_changed()
 
@@ -3369,6 +3479,7 @@ class APIRouter(routing.Router):
             dependencies=current_dependencies,
             dependency_overrides_provider=self.dependency_overrides_provider,
         )
+        route.validation_context = self.validation_context
         self.routes.append(route)
         self._mark_routes_changed()
 

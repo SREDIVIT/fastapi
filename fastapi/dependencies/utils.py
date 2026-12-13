@@ -504,7 +504,7 @@ def analyze_param(
         )
         field_info = value
         if isinstance(field_info, FieldInfo):
-            field_info.annotation = type_annotation
+            field_info.annotation = use_annotation
 
     # Get Depends from type annotation
     if depends is not None:
@@ -685,6 +685,7 @@ async def solve_dependencies(
     dependency_cache: dict[DependencyCacheKey, Any] | None = None,
     async_exit_stack: AsyncExitStack,
     embed_body_fields: bool,
+    validation_context: Mapping[str, Any] | None = None,
     _uses_scopes_cache: _UsesScopesCache | None = None,
 ) -> SolvedDependency:
     if request is not None:
@@ -758,6 +759,7 @@ async def solve_dependencies(
             dependency_cache=dependency_cache,
             async_exit_stack=async_exit_stack,
             embed_body_fields=embed_body_fields,
+            validation_context=validation_context,
             _uses_scopes_cache=_uses_scopes_cache,
         )
         background_tasks = solved_result.background_tasks
@@ -802,19 +804,24 @@ async def solve_dependencies(
             values, errors, background_tasks, response, dependency_cache
         )
     path_values, path_errors = request_params_to_args(
-        dependant.path_params, request.path_params
+        dependant.path_params,
+        request.path_params,
+        validation_context=validation_context,
     )
     query_values, query_errors = request_params_to_args(
         dependant.query_params,
         request.query_params,
+        validation_context=validation_context,
     )
     header_values, header_errors = request_params_to_args(
         dependant.header_params,
         request.headers,
+        validation_context=validation_context,
     )
     cookie_values, cookie_errors = request_params_to_args(
         dependant.cookie_params,
         request.cookies,
+        validation_context=validation_context,
     )
     values.update(path_values)
     values.update(query_values)
@@ -829,6 +836,7 @@ async def solve_dependencies(
             body_fields=dependant.body_params,
             received_body=body,
             embed_body_fields=embed_body_fields,
+            validation_context=validation_context,
         )
         values.update(body_values)
         errors.extend(body_errors)
@@ -858,7 +866,12 @@ async def solve_dependencies(
 
 
 def _validate_value_with_model_field(
-    *, field: ModelField, value: Any, values: dict[str, Any], loc: tuple[str, ...]
+    *,
+    field: ModelField,
+    value: Any,
+    values: dict[str, Any],
+    loc: tuple[str, ...],
+    validation_context: Mapping[str, Any] | None = None,
 ) -> tuple[Any, list[Any]]:
     if value is Undefined:
         if field.field_info.is_required():
@@ -866,7 +879,7 @@ def _validate_value_with_model_field(
         value = deepcopy(field.default)
         if not field.field_info.validate_default:
             return value, []
-    return field.validate(value, values, loc=loc)
+    return field.validate(value, values, loc=loc, context=validation_context)
 
 
 def _is_json_field(field: ModelField) -> bool:
@@ -937,6 +950,8 @@ def _request_param_model_to_args(
     model_field: ModelField,
     model: type[BaseModel],
     received_params: Mapping[str, Any],
+    *,
+    validation_context: Mapping[str, Any] | None = None,
 ) -> tuple[Any, list[Any]]:
     fields_to_extract = get_cached_model_fields(model)
     default_convert_underscores = getattr(
@@ -989,7 +1004,11 @@ def _request_param_model_to_args(
     ):
         value = Undefined
     v_, errors_ = _validate_value_with_model_field(
-        field=model_field, value=value, values={}, loc=loc
+        field=model_field,
+        value=value,
+        values={},
+        loc=loc,
+        validation_context=validation_context,
     )
     if header_aliases and model.model_config.get("loc_by_alias", True):
         # Report the header names without changing model aliases or schema.
@@ -1007,6 +1026,8 @@ def _request_param_model_to_args(
 def request_params_to_args(
     fields: Sequence[ModelField],
     received_params: Mapping[str, Any] | QueryParams | Headers,
+    *,
+    validation_context: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[Any]]:
     values: dict[str, Any] = {}
     errors: list[Any] = []
@@ -1014,7 +1035,12 @@ def request_params_to_args(
         return values, errors
     for field in fields:
         if (model := _get_param_model(field)) is not None:
-            v_, errors_ = _request_param_model_to_args(field, model, received_params)
+            v_, errors_ = _request_param_model_to_args(
+                field,
+                model,
+                received_params,
+                validation_context=validation_context,
+            )
         else:
             aliases = _get_param_aliases(field)
             _, alias = next(
@@ -1027,7 +1053,11 @@ def request_params_to_args(
             )
             loc = (field_info.in_.value, alias)
             v_, errors_ = _validate_value_with_model_field(
-                field=field, value=value, values=values, loc=loc
+                field=field,
+                value=value,
+                values=values,
+                loc=loc,
+                validation_context=validation_context,
             )
         if errors_:
             errors.extend(errors_)
@@ -1233,6 +1263,8 @@ async def request_body_to_args(
     body_fields: list[ModelField],
     received_body: Any,
     embed_body_fields: bool,
+    *,
+    validation_context: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     values: dict[str, Any] = {}
     errors: list[dict[str, Any]] = []
@@ -1269,6 +1301,7 @@ async def request_body_to_args(
             value=body_to_process,
             values=values,
             loc=loc,
+            validation_context=validation_context,
         )
         return {first_field.name: v_}, errors_
     for field in body_fields:
@@ -1296,7 +1329,11 @@ async def request_body_to_args(
                 errors.append(get_missing_field_error(loc))
                 continue
         v_, errors_ = _validate_value_with_model_field(
-            field=field, value=value, values=values, loc=loc
+            field=field,
+            value=value,
+            values=values,
+            loc=loc,
+            validation_context=validation_context,
         )
         if errors_:
             errors.extend(errors_)

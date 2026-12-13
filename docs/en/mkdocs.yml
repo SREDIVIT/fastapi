@@ -176,6 +176,7 @@ nav:
     - advanced/advanced-python-types.md
     - advanced/json-base64-bytes.md
     - advanced/strict-content-type.md
+    - advanced/validation-context.md
     - advanced/request-body-limits.md
   - fastapi-cli.md
   - editor-support.md
